@@ -111,6 +111,25 @@ class ExtractorTests(unittest.TestCase):
         )
 
 
+class SearchPayloadTests(unittest.TestCase):
+    def payload(self, enabled):
+        session = mock.Mock()
+        session.post.return_value.json.return_value = {"response": {"Attribute": []}}
+        with mock.patch.object(worker, "MISP_DETECTION_FILTERS", enabled):
+            worker.misp_restsearch(session, value="a" * 64)
+        return session.post.call_args.kwargs["json"]
+
+    def test_detection_filters_are_sent(self):
+        sent = self.payload(True)
+        self.assertEqual(sent["to_ids"], 1)
+        self.assertIs(sent["enforceWarninglist"], True)
+
+    def test_detection_filters_can_be_disabled(self):
+        sent = self.payload(False)
+        self.assertNotIn("to_ids", sent)
+        self.assertNotIn("enforceWarninglist", sent)
+
+
 class WorkerDeliveryTests(unittest.TestCase):
     def setUp(self):
         worker.stop_evt.clear()

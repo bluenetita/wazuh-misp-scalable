@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Match only `to_ids` attributes and apply MISP warninglists. Context-only
+  attributes no longer raise alerts; set `MISP_DETECTION_FILTERS=0` to restore.
 - Fix Sysmon extractors: match the field casing Wazuh emits (`hashes`, `sourceIp`,
   `destinationIp`, `destinationHostname`, `queryName`). Update custom
   `misp_extractors.yml` files that copied the capitalized names.

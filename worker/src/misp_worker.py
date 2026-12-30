@@ -144,6 +144,8 @@ MISP_TIMEOUT_READ    = float(os.getenv("MISP_TIMEOUT_READ", "2.5"))
 
 MISP_MAX_ATTRS   = int(os.getenv("MISP_MAX_ATTRS", "5"))
 MISP_FAST_LIMIT  = int(os.getenv("MISP_FAST_LIMIT", "1"))
+# Alert only on to_ids attributes and drop values listed in MISP warninglists
+MISP_DETECTION_FILTERS = os.getenv("MISP_DETECTION_FILTERS", "1") == "1"
 MISP_FAST_PAGE   = int(os.getenv("MISP_FAST_PAGE", "1"))
 
 WAZUH_QUEUE      = os.getenv("WAZUH_QUEUE", "/var/ossec/queue/sockets/queue")
@@ -625,6 +627,9 @@ def misp_restsearch(
     page: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     payload: Dict[str, Any] = {"returnFormat": "json", "value": value}
+    if MISP_DETECTION_FILTERS:
+        payload["to_ids"] = 1
+        payload["enforceWarninglist"] = True
     if limit is not None and limit > 0:
         payload["limit"] = int(limit)
         payload["page"]  = int(page or 1)
