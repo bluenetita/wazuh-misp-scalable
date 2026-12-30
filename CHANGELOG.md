@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix Sysmon extractors: match the field casing Wazuh emits (`hashes`, `sourceIp`,
+  `destinationIp`, `destinationHostname`, `queryName`). Update custom
+  `misp_extractors.yml` files that copied the capitalized names.
+
 ## 1.7 - 2026-08-05
 
 - Leave messages pending when the circuit breaker prevents a MISP query instead of

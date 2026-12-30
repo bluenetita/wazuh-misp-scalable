@@ -79,6 +79,38 @@ class FakeRedis:
         return self.claim_responses.pop(0)
 
 
+class ExtractorTests(unittest.TestCase):
+    def test_sysmon_fields_use_wazuh_casing(self):
+        # Wazuh lowercases the first letter of Windows event field names
+        alert = {
+            "decoder": {"name": "windows_eventchannel"},
+            "data": {"win": {
+                "system": {"providerName": "Microsoft-Windows-Sysmon", "eventID": "3"},
+                "eventdata": {
+                    "sourceIp": "8.8.8.8",
+                    "destinationIp": "1.1.1.1",
+                    "destinationHostname": "example.com",
+                    "hashes": "SHA256=" + "A" * 64,
+                },
+            }},
+        }
+        dns = {
+            "decoder": {"name": "windows_eventchannel"},
+            "data": {"win": {
+                "system": {"providerName": "Microsoft-Windows-Sysmon", "eventID": "22"},
+                "eventdata": {"queryName": "example.org"},
+            }},
+        }
+        found = {
+            o["value"]
+            for a in (alert, dns)
+            for o in worker.extract_observables(a, worker.DEFAULT_EXTRACTORS)
+        }
+        self.assertEqual(
+            found, {"8.8.8.8", "1.1.1.1", "example.com", "example.org", "a" * 64}
+        )
+
+
 class WorkerDeliveryTests(unittest.TestCase):
     def setUp(self):
         worker.stop_evt.clear()

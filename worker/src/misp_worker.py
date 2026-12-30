@@ -441,7 +441,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                     "data.source_ip", "data.destination_ip",
                     "data.client.ip", "data.server.ip",
                     "data.output_fields.fd.sip", "data.output_fields.fd.cip",
-                    "data.win.eventdata.SourceIp", "data.win.eventdata.DestinationIp",
+                    "data.win.eventdata.sourceIp", "data.win.eventdata.destinationIp",
                 ],
             }],
         },
@@ -460,9 +460,9 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "event_id": "3",
             },
             "extract": [
-                {"type": "ip",   "path": "data.win.eventdata.SourceIp"},
-                {"type": "ip",   "path": "data.win.eventdata.DestinationIp"},
-                {"type": "fqdn", "path": "data.win.eventdata.DestinationHostname"},
+                {"type": "ip",   "path": "data.win.eventdata.sourceIp"},
+                {"type": "ip",   "path": "data.win.eventdata.destinationIp"},
+                {"type": "fqdn", "path": "data.win.eventdata.destinationHostname"},
             ],
         },
         {
@@ -473,7 +473,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "event_id": "22",
             },
             "extract": [
-                {"type": "fqdn", "path": "data.win.eventdata.QueryName"},
+                {"type": "fqdn", "path": "data.win.eventdata.queryName"},
             ],
         },
         {
@@ -483,7 +483,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "provider": "Microsoft-Windows-Sysmon",
             },
             "extract": [
-                {"type": "hash", "path": "data.win.eventdata.Hashes", "mode": "sysmon_kv"},
+                {"type": "hash", "path": "data.win.eventdata.hashes", "mode": "sysmon_kv"},
             ],
         },
         {

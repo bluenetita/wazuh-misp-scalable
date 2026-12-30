@@ -52,8 +52,7 @@ rules:
     extract:
       - type: fqdn
         path_any:
-          - data.win.eventdata.DestinationHostname
-          - data.win.eventdata.DestinationHostName  # (example variant)
+          - data.win.eventdata.destinationHostname
 
   # ------------------------------------------------------------
   # Example 3: Sysmon Event ID 22 (DNS) alternative paths
@@ -66,8 +65,8 @@ rules:
     extract:
       - type: fqdn
         path_any:
-          - data.win.eventdata.QueryName
-          - data.win.eventdata.QueryResults  # (example, depends on source)
+          - data.win.eventdata.queryName
+          - data.win.eventdata.queryResults  # (example, depends on source)
 
   # ------------------------------------------------------------
   # Example 4: Hashes from a custom string field (auto-detect)
