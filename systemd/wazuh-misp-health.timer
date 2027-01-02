@@ -1,0 +1,10 @@
+[Unit]
+Description=Check every 10 minutes that wazuh-misp works
+
+[Timer]
+# time to catch up after a start, before the first check
+OnActiveSec=15min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

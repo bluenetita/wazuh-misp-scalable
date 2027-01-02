@@ -1,0 +1,47 @@
+[Unit]
+Description=MISP lookups for Wazuh 5 events
+Documentation=https://github.com/bluenetita/wazuh-misp-scalable
+After=network-online.target wazuh-indexer.service
+Wants=network-online.target
+
+[Service]
+User=wazuh-misp
+Group=wazuh-misp
+EnvironmentFile=/etc/wazuh-misp/wazuh-misp.env
+Environment=CREDENTIALS_DIRECTORY=/etc/wazuh-misp/credentials
+ExecStart=/usr/bin/python3 -I /opt/wazuh-misp/wazuh_misp.py
+StateDirectory=wazuh-misp
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=10
+MemoryMax=256M
+CPUWeight=50
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+ProtectProc=invisible
+ProcSubset=pid
+PrivateUsers=yes
+RemoveIPC=yes
+
+[Install]
+WantedBy=multi-user.target

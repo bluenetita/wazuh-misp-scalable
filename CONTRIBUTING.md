@@ -1,239 +1,67 @@
 # Contributing
 
-Thanks for taking the time to contribute! This project aims to provide a fast, reliable MISP enrichment pipeline for Wazuh using a C forwarder + Redis Streams + a persistent Python worker.
+Thanks for helping. Contributions are licensed like the project, under the **GNU AGPL v3**.
 
-By contributing, you agree that your contributions will be licensed under the same license as this repository (**GNU AGPL v3**), unless explicitly stated otherwise in writing.
+Found a vulnerability? Do not open an issue: see [SECURITY.md](SECURITY.md).
 
----
+## Issues
 
-## Table of contents
+Search the existing ones first. For a bug, include:
 
-- [Ways to contribute](#ways-to-contribute)
-- [Before you start](#before-you-start)
-- [Repository layout](#repository-layout)
-- [Development setup](#development-setup)
-  - [Forwarder (C)](#forwarder-c)
-  - [Worker (Python)](#worker-python)
-- [Configuration & examples](#configuration--examples)
-- [Testing](#testing)
-- [Coding style](#coding-style)
-- [Commit & PR guidelines](#commit--pr-guidelines)
-- [Security](#security)
+- the output of `sudo wazuh-misp --check` and the last lines of `journalctl -u wazuh-misp`
+- what you expected, and what happened
+- the versions of Wazuh, MISP and wazuh-misp
 
----
+Remove keys, internal names and addresses before you post.
 
-## Ways to contribute
+## Repository
 
-- **Bug reports** (repro steps + logs + expected vs actual)
-- **Features** (new observable extraction paths, better MISP matching options, performance improvements)
-- **Docs improvements** (clarify install/config/troubleshooting)
-- **CI improvements** (linting, smoke tests)
-- **Packaging** (RPM/DEB, container images)
+| | |
+|---|---|
+| `src/wazuh_misp.py` | the service |
+| `install.sh`, `systemd/`, `config/` | deployment |
+| `tests/test_wazuh_misp.py` | unit tests, with MISP and the indexer replaced by fakes |
+| `tests/live.py` | check of a real installation, from an event to its finding |
+| `docs/` | configuration, troubleshooting, architecture |
 
----
+`main` is version 2, for Wazuh 5. Fixes for Wazuh 4 go to the `1.x` branch.
 
-## Before you start
+## Development
 
-### 1) Search existing issues
-Please search open/closed issues before filing a new one.
-
-### 2) Make your change minimal
-Prefer focused PRs that solve one thing well.
-
-### 3) Keep secrets out of the repo
-Never commit:
-- real `MISP_API_KEY`
-- internal hostnames/IPs
-- production alert samples containing sensitive data
-
-Use the files in `config/*.example` and `examples/*.json` as sanitized templates.
-
----
-
-## Repository layout
-
-Typical layout:
-
-- `forwarder/` — C forwarder (reads Wazuh alert JSON file path and enqueues to Redis Stream)
-- `worker/` — Python worker (extract IoCs, cache/dedupe, query MISP, emit to Wazuh queue)
-- `systemd/` — service unit for the worker
-- `config/` — example env and extractors files
-- `examples/` — sanitized alert examples
-- `docs/` — architecture/install/config/troubleshooting/tuning
-
----
-
-## Development setup
-
-You can develop on a normal Linux machine (you do not need a full Wazuh install for most unit/smoke work).
-For end-to-end testing you’ll want a Wazuh Manager and Redis.
-
-### Requirements
-
-- Python 3.9+ recommended
-- Redis 6.2+ recommended (for `XAUTOCLAIM`)
-- GCC + hiredis headers for the forwarder
-
----
-
-## Forwarder (C)
-
-### Build
-
-From `forwarder/`:
+Python 3.9 or later; there is nothing to install. To run against real servers, export `MISP_URL`,
+`MISP_API_KEY`, `INDEXER_PASSWORD`, the two CAs and `STATE`, then:
 
 ```bash
-make
+python3 src/wazuh_misp.py --check
+LOG_LEVEL=DEBUG python3 src/wazuh_misp.py --once
 ```
 
-Or manually:
+- Standard library only; redis-py just for the shared state.
+- Values come from logs, so an attacker can choose them: accept only what is strictly valid.
+- A new setting goes in `config/wazuh-misp.env.example` and in `docs/CONFIGURATION.md`.
+
+## Tests
 
 ```bash
-gcc -O2 -o custom-misp-forwarder src/custom-misp-forwarder.c -lhiredis
+python3 -m unittest discover -s tests
+shellcheck --exclude=SC1091 install.sh
 ```
 
-### Local smoke test
+GitHub runs these on every pull request, from the oldest to the newest Python supported.
 
-1. Start Redis locally
-2. Run the forwarder against a sample alert file in `examples/`
+The fakes cannot tell whether Wazuh and MISP still behave as we think. After a change to queries, rules
+or the installer, also test a real installation that is not in production. Run this on the Wazuh host,
+with a public address that MISP matches:
 
 ```bash
-./custom-misp-forwarder ../examples/alert_sysmon_event3.json
-redis-cli XREVRANGE wazuh:misp:in + - COUNT 1
+sudo ./install.sh
+sudo python3 tests/live.py ADDRESS
 ```
 
-You should see a record containing field `alert`.
+It indexes four made-up events, waits for their findings, compares the levels and deletes what it wrote.
+It takes two to five minutes.
 
----
+## Pull requests
 
-## Worker (Python)
-
-### Setup a virtualenv
-
-From `worker/`:
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -U pip
-pip install -r requirements.txt
-```
-
-### Run the worker locally (without Wazuh)
-
-The worker can run without Wazuh, but it will attempt to emit to the Wazuh UNIX socket.
-For local-only testing you can:
-- point `WAZUH_QUEUE` to a dummy UNIX datagram socket you create for testing, or
-- temporarily disable the emit step in a local branch (do not commit that), or
-- run it on a Wazuh Manager host.
-
-Use the example env file:
-
-```bash
-cp ../config/misp_worker.env.example ./misp_worker.env
-# edit MISP_BASE_URL and MISP_API_KEY if you want real MISP calls
-set -a; . ./misp_worker.env; set +a
-python misp_worker.py
-```
-
----
-
-## Configuration & examples
-
-### `config/misp_worker.env.example`
-- must not contain real credentials
-- should document every env var with short comments
-
-### `config/misp_extractors.yml.example`
-- only supports observables: `ip`, `fqdn`, `hash` (`md5`/`sha1`/`sha256`)
-- keep examples small and realistic
-- add new extraction paths here when introducing new default support
-
-### `examples/*.json`
-- must be sanitized (no user identifiers, internal domains, sensitive paths)
-- keep alerts realistic enough to exercise extractors
-
----
-
-## Testing
-
-We aim for at least the following checks on PRs:
-
-### 1) Basic syntax checks
-- Python compile:
-  ```bash
-  python -m compileall worker/misp_worker.py
-  ```
-- C build:
-  ```bash
-  make -C forwarder
-  ```
-
-### 2) Lint (recommended)
-If the repo includes a linter setup (e.g., ruff/flake8), run it:
-
-```bash
-./scripts/lint.sh
-```
-
-### 3) Functional smoke test (recommended)
-- Start Redis
-- Enqueue an example alert using the forwarder
-- Run the worker with `TRACE=1` and verify:
-  - observables are extracted
-  - MISP query payloads are correct
-  - cached hits/misses behave as expected
-
----
-
-## Coding style
-
-### Python
-- Prefer clear, defensive code (this is a security pipeline).
-- Avoid heavy dependencies.
-- Keep observable handling strict: only IP (public), FQDN, and hashes.
-- Any new env vars must be documented in:
-  - `config/misp_worker.env.example`
-  - `docs/CONFIG.md`
-
-### C
-- Forwarder must remain minimal:
-  - never call MISP
-  - never block Wazuh
-  - keep allocations bounded and timeouts short
-
-### Docs
-- Prefer “copy-paste runnable” command blocks.
-- Keep examples sanitized.
-
----
-
-## Commit & PR guidelines
-
-### Branching
-- Use feature branches (e.g., `fix-misp-restsearch`, `docs-tuning`).
-
-### Commit messages
-- Use descriptive messages:
-  - `fix(worker): use POST restSearch and searchall fallback`
-  - `docs: add troubleshooting for pending messages`
-
-### Pull requests
-Include in the PR description:
-- What changed and why
-- How to test (commands)
-- Any config changes (env vars / extractors)
-- Backward compatibility notes
-
-### Review expectations
-PRs may be asked to:
-- reduce scope
-- add docs/tests
-- improve safety (timeouts, validation, error handling)
-
----
-
-## Security
-
-If you believe you found a security vulnerability, please do **not** open a public issue.
-Instead, follow the instructions in `SECURITY.md` (or open a private security advisory on GitHub if enabled).
+One change each, on a branch of its own. Say what changes and why, how to test it, and which settings
+it adds or alters. Commit messages look like `fix: halve the batch when MISP cuts the answer`.

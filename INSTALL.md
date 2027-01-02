@@ -1,163 +1,228 @@
-# Install
+# Installation
 
-This guide assumes installation on the Wazuh Manager host. Run repository file
-commands from the repository root.
+You need:
 
-## Prerequisites
+- Wazuh 5, with root access to the host of the indexer. Wazuh 4 is not supported: use the
+  [`1.x` branch](https://github.com/bluenetita/wazuh-misp-scalable/tree/1.x)
+- MISP 3.0 or later, reachable from that host over HTTPS. MISP 2.x is not supported, and the service refuses to
+  start with it
+- Python 3.9 or later
 
-- Wazuh Manager running
-- Redis available (local recommended)
-- Python 3 with virtual environment support
-- gcc and hiredis development headers
+## 1. Prepare MISP
 
-## 1) Redis
+1. **User.** *Administration → Add User*, with the **Read Only** role.
+2. **Key.** *Administration → List Auth Keys → Add authentication key* for that user. Tick
+   *Read only* and, in *Allowed IPs*, put the address of the Wazuh host.
+3. **Warninglists.** They ship disabled. Enable at least the public DNS resolvers, the RFC address
+   blocks and the known false-positive hashes. Think twice about cloud providers and top sites: they would also hide malware hosted there.
+4. **Decaying** (optional). Enable a model under *Global Actions → List Decaying Models*, for example
+   *NIDS Simple Decaying Model*. Only the attribute types of an enabled model expire.
+5. **IoCs.** The service finds what MISP has: enable feeds or a sync server if it is still empty.
 
-Install and start Redis.
-
-Debian/Ubuntu:
-
-```bash
-sudo apt install redis-server redis-tools gcc libhiredis-dev python3 python3-venv
-sudo systemctl enable --now redis-server
-```
-
-RHEL/Alma/Rocky:
+## 2. Install
 
 ```bash
-sudo dnf install redis gcc hiredis-devel python3
-sudo systemctl enable --now redis
+git clone https://github.com/bluenetita/wazuh-misp-scalable && cd wazuh-misp-scalable
+sudo ./install.sh
 ```
 
-Verify:
+This creates the `wazuh-misp` system user, an indexer account that can only read events and add them,
+and `/etc/wazuh-misp/`. The administrator password of the indexer is read from
+`/etc/wazuh-indexer/export/credentials.env`, or from the file named in `INDEXER_ADMIN_ENV`, and is not
+kept.
+
+## 3. Configure
+
+| File in `/etc/wazuh-misp/` | Content |
+|---|---|
+| `wazuh-misp.env` | `MISP_URL`, `MODE` and the [other settings](docs/CONFIGURATION.md) |
+| `credentials/misp_api_key` | the key, alone |
+| `misp-ca.pem` | the CA of MISP, or its self-signed certificate. With a public CA set `MISP_CA=` instead |
+
+`MISP_URL` must use a name or address that the certificate contains: TLS is always verified.
+
+## 4. Start
 
 ```bash
-redis-cli PING
-# PONG
+sudo ./install.sh
 ```
 
-## 2) Forwarder (C)
+It tests both connections, applies `MODE` and starts the service. The first thing it does is check the
+last 30 days.
 
-Build the actual source file and install it into the Wazuh integrations
-directory:
+## 5. Try it
+
+1. In MISP publish an event with an `ip-dst` attribute, `to_ids` ticked. Use a public address that
+   your hosts never contact.
+2. On a host with an agent write a log line with that address:
+
+   ```bash
+   logger -p auth.info -t 'sshd[1]' 'Failed password for invalid user test from ADDRESS port 50000 ssh2'
+   ```
+
+3. Within about 15 seconds `journalctl -u wazuh-misp` shows `"events": 1`. The finding *Malicious
+   connection detected* follows in a minute or two.
+4. Delete the MISP event.
+
+## Everyday use
 
 ```bash
-gcc -O2 -Wall -Wextra \
-  -o /tmp/custom-misp-forwarder \
-  forwarder/src/custom-misp.c \
-  -lhiredis
-sudo install -o root -g wazuh -m 0750 \
-  /tmp/custom-misp-forwarder \
-  /var/ossec/integrations/custom-misp-forwarder
+sudo wazuh-misp --check        # test both connections
+sudo wazuh-misp --retro 7      # check the last 7 days again
+sudo wazuh-misp --report 30    # what each feed matched in the last 30 days
+journalctl -u wazuh-misp -f    # follow the log
 ```
 
-The forwarder should enqueue raw Wazuh alerts into a Redis Stream (field name: `alert`).
+### Which feeds are worth it
 
-## 3) Worker (Python) inside /var/ossec
+`--report` counts the matches of each MISP organisation, and of the ten MISP events that matched most:
 
-Create the virtual environment, install dependencies, and deploy the worker:
+```
+ matches     iocs    hosts  serious  refused  ORGANISATION
+      41        6        3        2       30  CIRCL
+```
+
+`serious` are logins and outbound connections, `refused` are failed attempts: both need the
+[levels by context](#levels-by-context). Many matches, all refused, are mostly scanners. Many matches of few
+IoCs on all hosts are often a false positive. A feed that is not listed matched nothing.
+
+### Since when, and who else?
+
+| Field | Content |
+|---|---|
+| `wazuh.threat.indicator.first_seen`, `.last_seen` | first and last event with this value in the last `RETRO_DAYS` |
+| `wazuh.threat.indicator.sightings` | how many events |
+| `related.hosts` | the hosts that saw it, up to 50 |
+
+A finding of today with a `first_seen` of twelve days ago means that MISP learned of it late, and that the
+contact is not new.
+
+For a file found in the inventory (`event.action: file-present`) there is one finding, not one for each host.
+`event.reason` says on how many hosts it is.
+
+### Is this host exposed?
+
+An IoC belongs to a MISP event, which often says how the campaign works. For each match the service compares
+that with what Wazuh knows about the host, and adds to the finding:
+
+| In MISP | In Wazuh | In the finding |
+|---|---|---|
+| the CVEs of the event (`vulnerability` attributes) | vulnerability detection: is one of them on this host? | `vulnerability.id`, `vulnerability.severity` |
+| the ATT&CK techniques of the event and the IoC | SCA: which failed checks are about them? | `check.id`, `check.name`: up to five, the most specific first |
+
+The first says that the campaign can work here: patch first. With the [levels by context](#levels-by-context)
+it makes the finding high. The second says what to harden, and does not change the level.
+
+There is nothing to turn on. It needs MISP events that carry CVEs or techniques, and many feeds do not.
+
+## Options
+
+None is needed. Each can be added later.
+
+### Rules
 
 ```bash
-sudo mkdir -p /var/ossec/var/misp_worker
-sudo python3 -m venv /var/ossec/var/misp_worker/venv
-sudo /var/ossec/var/misp_worker/venv/bin/pip install -U pip
-sudo /var/ossec/var/misp_worker/venv/bin/pip install requests redis pyyaml
-sudo install -o root -g wazuh -m 0750 \
-  worker/src/misp_worker.py \
-  /var/ossec/integrations/misp_worker.py
+sudo ./install.sh --rules
 ```
 
-## 4) Config
+Adds nine rules to Wazuh's custom space: four for the [levels by context](#levels-by-context), three for
+senders, TLS certificates and JA3, one for [campaigns](#several-iocs-of-one-campaign) and one for the
+[health](#alert-when-it-stops) of the service. They work at once, with no restart. You can change their levels
+there.
 
-Install the example environment and extractor configuration:
+If the draft or test space has other changes waiting the command stops, because promoting the rules would
+publish those too.
+
+### Levels by context
+
+Wazuh gives every malicious address the same level, medium. These [rules](#rules) tell a knock on the
+door from a break-in:
+
+| What the event says | Level |
+|---|---|
+| A login from a malicious address succeeded | high |
+| A host opened a connection to a malicious address | high |
+| The address belongs to a campaign that exploits [a vulnerability of this host](#is-this-host-exposed), whatever the event | high |
+| A login or a request from a malicious address was refused | low |
+| Anything else with a malicious address | medium |
+
+If you delete one, its events go back to medium.
+
+### Several IoCs of one campaign
+
+One IoC can be noise. Two different ones of the same MISP event, in two different events of one day, hardly
+are: a [rule](#rules) raises a **critical** finding, *Several indicators of the same campaign*, with the IoCs in
+`wazuh.threat.indicator.name` and the hosts in `related.hosts`. One a day for each MISP event.
+
+Only strong clues count: files, domains, URLs, senders, certificates, logins and outbound connections. Refused
+attempts and addresses with no context do not, because some MISP events are just long lists of scanners.
+
+### Alert when it stops
+
+Every 10 minutes a timer checks that the service is keeping up. If nothing has been checked for 30 minutes
+(`HEALTH_MINUTES`) it writes an event, and a [rule](#rules) turns it into a finding of level high:
+*wazuh-misp is not checking events*. One outage gives one finding. Without the rule, the timer's unit still
+shows as failed: `systemctl --failed`.
+
+It cannot tell you that the whole host or the indexer is down: watch those from outside.
+
+### Sightings
+
+Off by default. With `SIGHTINGS=1` the service tells MISP which of its IoCs were seen: one sighting a day
+for each matched attribute, however many agents saw it. MISP receives the date and the name in
+`SIGHTINGS_SOURCE`, never agents, hosts or logs.
+
+1. *Administration → Add Role*: permission **Read Only**, with **Sighting Creator** ticked. Give that
+   role to the service's user.
+2. Edit its key and untick *Read only*: MISP takes every permission away from read-only keys. Keep the
+   *Allowed IPs*.
+3. Set `SIGHTINGS=1` in `/etc/wazuh-misp/wazuh-misp.env` and run `sudo ./install.sh`. It refuses to start
+   the service if the key cannot add sightings.
+
+Know this first:
+
+- **Expiry.** A sighting restarts the decay of an IoC in the models that use them. What you keep seeing
+  does not expire: put the false positives on a warninglist.
+- **Sharing.** MISP forwards new sightings to the linked servers that have *Push sightings* on. Who can
+  see them is set by `Plugin.Sightings_policy`.
+
+### Standby instance
+
+1. On each host install redis-py (`python3-redis`).
+2. On the first, set `STATE` to the Redis URL, put its password in
+   `/etc/wazuh-misp/credentials/state_password`, and run `sudo ./install.sh` again.
+3. Copy the first host's `/etc/wazuh-misp` to the second. Set `INDEXER_URL` there if the indexer is on
+   another host, and run `sudo ./install.sh`. It needs no administrator access.
+4. Allow the second host's address in the MISP key too.
+
+The log says which one is the `active instance` and which one is `standing by`.
+
+## Update
 
 ```bash
-sudo install -o root -g wazuh -m 0640 \
-  config/misp_worker.env.example \
-  /var/ossec/etc/misp_worker.env
-sudo install -o root -g wazuh -m 0640 \
-  config/misp_extractors.yml.example \
-  /var/ossec/etc/misp_extractors.yml
-sudo $EDITOR /var/ossec/etc/misp_worker.env
+git pull && sudo ./install.sh
 ```
 
-Set these values:
+Configuration, secrets and state are kept. If you added the rules, run
+`sudo ./install.sh --rules` too. It writes them again: redo your changes to them, if any.
 
-- `MISP_BASE_URL` to the MISP instance base URL, for example
-  `https://misp.example.local`. Do not append `/attributes/restSearch`; the
-  worker appends it.
-- `MISP_API_KEY` to a MISP automation key.
-- `MISP_VERIFY` to a trusted CA bundle. Use `0` only for isolated testing.
+## Coming from 1.x
 
-The extractor file is optional because the worker has built-in defaults. Those
-defaults include Falco connection fields;
-the example demonstrates how to add other site-specific paths.
+Nothing carries over: Wazuh 5 has no `integratord`, queue socket or XML rules. Remove the forwarder,
+the worker and, if nothing else uses it, Redis. Of the old settings only `MISP_API_KEY` and the MISP
+address still make sense, in the files above.
 
-## 5) Wazuh integration entry
+## Remove
 
-Install the rules emitted by the worker:
+First give Wazuh its own lookups back, if you used `replace`: set `MODE=enrich` and run
+`sudo ./install.sh --apply-mode`. Then:
 
 ```bash
-sudo install -o wazuh -g wazuh -m 0660 \
-  rules/local_rules.xml \
-  /var/ossec/etc/rules/misp.xml
+sudo systemctl disable --now wazuh-misp wazuh-misp-health.timer
+sudo rm -r /opt/wazuh-misp /etc/wazuh-misp /var/lib/wazuh-misp \
+  /etc/systemd/system/wazuh-misp.service /etc/systemd/system/wazuh-misp-health.* /usr/local/sbin/wazuh-misp
+sudo userdel wazuh-misp
 ```
 
-In `/var/ossec/etc/ossec.conf`, add:
-
-```xml
-<integration>
-  <name>custom-misp-forwarder</name>
-  <alert_format>json</alert_format>
-</integration>
-```
-
-This sends every eligible Wazuh alert to the Redis stream. To restrict the
-integration, add `<group>to_misp</group>` and ensure each intended source rule
-belongs to that group. Worker v1.5 does not require or enforce `to_misp` itself.
-
-Restart the manager:
-
-```bash
-sudo systemctl restart wazuh-manager
-```
-
-## 6) systemd service for the worker
-
-Install the supplied unit, then enable and start the worker:
-
-```bash
-sudo install -o root -g root -m 0644 \
-  systemd/wazuh-misp-worker.service \
-  /etc/systemd/system/wazuh-misp-worker.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now wazuh-misp-worker
-sudo systemctl status wazuh-misp-worker --no-pager
-```
-
-`systemctl reload wazuh-misp-worker` sends SIGHUP and reloads only
-`misp_extractors.yml`. Restart the worker after changing the environment file,
-worker code, Python dependencies, or systemd unit.
-
-Worker v1.5 and later preserve flat `misp_*` fields for Wazuh rules and place
-detailed source/match objects under `misp_context`. This avoids OpenSearch field
-mapping conflicts with generic keys such as `data.source`.
-
-## 7) Verify pipeline
-
-1. Confirm the Redis stream is receiving messages:
-
-```bash
-redis-cli XLEN wazuh:misp:in
-redis-cli XREVRANGE wazuh:misp:in + - COUNT 1
-```
-
-2. Confirm the worker is consuming and acknowledging them:
-
-```bash
-redis-cli XINFO GROUPS wazuh:misp:in
-redis-cli XPENDING wazuh:misp:in misp
-```
-
-3. For temporary tracing, set `TRACE=1` and `HEARTBEAT_SEC=10` in
-   `/var/ossec/etc/misp_worker.env`, restart the worker, and inspect
-   `/var/ossec/logs/misp_worker.log`.
+Last, delete the `wazuh-misp` internal user and the `wazuh_misp` role from the indexer, the key from
+MISP and, if you added the rules, the `wazuh-misp` detector and integration from Wazuh.

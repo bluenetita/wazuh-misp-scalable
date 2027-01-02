@@ -4,7 +4,7 @@ This project is security-adjacent (log ingestion, enrichment, and incident-respo
 
 ## Supported Versions
 
-Only the latest **minor** release line is supported with security fixes. If you are running an older version, please upgrade before reporting (when possible).
+The latest release of each line: 2.x for Wazuh 5, 1.x for Wazuh 4. If you run an older one, upgrade before reporting when possible.
 
 ## Reporting a Vulnerability
 
@@ -24,7 +24,7 @@ Instead, use one of the following private channels:
 To help us triage quickly, please include:
 
 - A clear description of the vulnerability and potential impact
-- Affected component(s) (forwarder, worker, systemd unit, docs)
+- Affected component(s) (service, installer, systemd unit, docs)
 - Version / commit hash
 - Configuration details relevant to the issue (redact secrets)
 - Reproduction steps (preferably minimal)
@@ -48,41 +48,37 @@ If the issue is critical and actively exploitable, we may publish a mitigation a
 
 ### Secrets handling
 - Never commit real API keys.
-- Use `/var/ossec/etc/misp_worker.env` with restrictive permissions (e.g., `0640`).
-- Consider using a secrets manager if available in your environment.
+- Keep the two secrets in `/etc/wazuh-misp/credentials/` (`0640 root:wazuh-misp`, as the installer
+  sets them), not in `wazuh-misp.env`.
 
 ### TLS
-- Use TLS verification (`MISP_VERIFY=/path/to/ca-bundle.crt`).
-- Disabling TLS verification (`MISP_VERIFY=0`) should be used only for temporary testing.
+- For a private CA set `MISP_CA` and `INDEXER_CA`.
+- `MISP_TLS_VERIFY=0` is for testing purposes only: it exposes the MISP key and lets anyone on the network
+  path forge MISP's answers. The service logs a warning at every start. The indexer is always verified.
+
+### What goes to MISP
+- The addresses, domains, URLs, hashes and senders in your events, in requests that MISP may log. URLs go with
+  their query string, which can hold tokens or personal data. Use a MISP that you trust with them.
+
+### Who can cause a finding
+- Whoever can write into your logs, for example with a forged `X-Forwarded-For`, and whoever can publish in the
+  MISP events you receive. A finding is a lead to check, not proof: think twice before you block on it automatically.
 
 ### Least privilege
-- Run the worker as a non-root user (typically `wazuh` or `ossec`), if possible.
-- Restrict file permissions under `/var/ossec`.
-- Consider systemd hardening options (NoNewPrivileges, ProtectSystem, ReadWritePaths).
-
-### Availability / backpressure
-- Use Redis Streams for buffering and consumer groups.
-- Tune cache TTLs to reduce MISP traffic.
-- Keep periodic autoclaim enabled so circuit-deferred messages recover automatically,
-  and set its idle threshold above the longest legitimate processing duration.
-- Size stream retention for the largest tolerated outage plus a safety margin; trimming
-  below the pending backlog can make retained messages unrecoverable.
-- When `DLQ_MAX_RETRIES=0`, choose `ACK_ON_MISP_ERROR` behavior that matches your
-  outage strategy. With DLQ enabled, MISP query failures remain pending until
-  the retry threshold.
+- Give the service a MISP key with the Read Only role, limited to the Wazuh host's address. For
+  [sightings](INSTALL.md#sightings) the role also needs *Sighting Creator*, and nothing else.
+- The service never uses the indexer administrator; only `install.sh` does. Its own account can add events, not
+  change or delete them.
 
 ## Scope
 
 This policy applies to:
-- The forwarder source and build artifacts
-- The Python worker code and its configuration
+- The Python service, its installer and its configuration
 - The systemd unit provided in this repository
 - Documentation and example configs
 
 It does not apply to:
 - Wazuh itself
-- Redis itself
 - MISP itself
-- Third-party libraries (report upstream as well)
 
 Thank you for helping keep this project secure.

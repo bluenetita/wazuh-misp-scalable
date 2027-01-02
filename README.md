@@ -1,219 +1,131 @@
-# Wazuh → MISP Enrichment
+# Wazuh → MISP
 
-A fast, scalable enrichment pipeline for Wazuh alerts using MISP.
+[![Tests](https://github.com/bluenetita/wazuh-misp-scalable/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/bluenetita/wazuh-misp-scalable/actions/workflows/test.yml)
 
-> This is the 1.x line, for **Wazuh 4**. Wazuh 5 needs version 2, on the `main` branch.
+Tells you when something Wazuh 5 has seen is known to your MISP, **without exporting MISP's IoCs**.
 
-Instead of running a one-shot script per alert (slow startup + HTTP per event), this project uses:
-- a **tiny C forwarder** (runs per alert, does *only* enqueue),
-- **Redis Streams** (buffer + consumer groups),
-- a **persistent Python worker** (extract IoCs, cache/dedupe, query MISP, emit back to Wazuh).
-
-## What it enriches
-
-This project intentionally supports only these observable families:
-- **IP** (public/global only)
-- **FQDN**
-- **Hashes**: `md5`, `sha1`, `sha256`
-
-That narrow scope keeps extraction robust and performance predictable.
-
-## Architecture (high level)
+An SSH login fails on a server. Seconds later the same address, known to MISP only as part of a /24,
+is a finding in Wazuh, with the campaign, the group and the ATT&CK technique:
 
 ```
-Wazuh alert
-  └─> forwarder (C)
-       └─> Redis Stream (field: alert="<raw Wazuh JSON>")
-            └─> worker (Python, persistent)
-                 ├─> extract observables (defaults + optional YAML)
-                 ├─> dedupe TTL (burst control)
-                 ├─> cache TTL hit/miss (reduce MISP calls)
-                 ├─> POST MISP /attributes/restSearch (+ optional searchall fallback)
-                 └─> send aggregated enrichment event to Wazuh queue socket
+Malicious connection detected - 45.83.64.9        level: medium
+  matched     source.ip = 45.83.64.9
+  indicator   45.83.64.0/24      confidence 80      TLP:GREEN
+  context     APT28 (G0007) · Emotet · T1566.001 Spearphishing Attachment
+  reference   https://misp.example.local/events/view/1
 ```
 
-## Repository layout
+> **Which version?** Version 2 (`main`) needs **Wazuh 5** and **MISP 3**. It does not support MISP 2.x, and
+> refuses to start with it, nor Wazuh 4: for that use the
+> [`1.x` branch](https://github.com/bluenetita/wazuh-misp-scalable/tree/1.x).
+>
+> **Release candidate.** So far it has been tested in a lab only. Try it beside production before relying on it.
 
-- `forwarder/` — C forwarder (enqueue raw alert to Redis Stream)
-- `worker/` — Python worker (extract, cache, query, emit)
-- `systemd/` — systemd unit for the worker
-- `config/` — example env and extractor config files
-- `rules/` — Wazuh rules for MISP enrichment events
-- `INSTALL.md` — complete manager-host installation procedure
-- `docs/ARCHITECTURE.md` — pipeline architecture and failure behavior
+## Quick start
 
-## Quickstart (Wazuh Manager host)
-
-> This is the “fast path”. Run these commands from the repository root. For
-> full details see `INSTALL.md`.
-
-### 1) Redis
-Install and start Redis, then verify:
-```bash
-redis-cli PING
-# PONG
-```
-
-### 2) Build + install forwarder
-```bash
-gcc -O2 -Wall -Wextra \
-  -o /tmp/custom-misp-forwarder \
-  forwarder/src/custom-misp.c \
-  -lhiredis
-sudo install -o root -g wazuh -m 0750 \
-  /tmp/custom-misp-forwarder \
-  /var/ossec/integrations/custom-misp-forwarder
-```
-
-### 3) Install worker under /var/ossec
-```bash
-sudo mkdir -p /var/ossec/var/misp_worker
-sudo python3 -m venv /var/ossec/var/misp_worker/venv
-sudo /var/ossec/var/misp_worker/venv/bin/pip install -U pip
-sudo /var/ossec/var/misp_worker/venv/bin/pip install requests redis pyyaml
-
-sudo install -o root -g wazuh -m 0750 \
-  worker/src/misp_worker.py \
-  /var/ossec/integrations/misp_worker.py
-```
-
-### 4) Configure env + extractors (examples)
-```bash
-sudo install -o root -g wazuh -m 0640 \
-  config/misp_worker.env.example \
-  /var/ossec/etc/misp_worker.env
-sudo $EDITOR /var/ossec/etc/misp_worker.env
-```
-
-Optional: extend extraction paths (defaults are already built-in):
-```bash
-sudo install -o root -g wazuh -m 0640 \
-  config/misp_extractors.yml.example \
-  /var/ossec/etc/misp_extractors.yml
-```
-
-### 5) Install Wazuh rules and call the forwarder
+On the host of the Wazuh indexer, with a [read-only MISP key](INSTALL.md#1-prepare-misp) at hand:
 
 ```bash
-sudo install -o wazuh -g wazuh -m 0660 \
-  rules/local_rules.xml \
-  /var/ossec/etc/rules/misp.xml
+git clone https://github.com/bluenetita/wazuh-misp-scalable && cd wazuh-misp-scalable
+sudo ./install.sh                                 # creates the accounts and the configuration
+sudoedit /etc/wazuh-misp/wazuh-misp.env           # MISP_URL
+sudoedit /etc/wazuh-misp/credentials/misp_api_key # the key
+sudo ./install.sh                                 # tests the connections and starts
 ```
 
-In `/var/ossec/etc/ossec.conf`:
-```xml
-<integration>
-  <name>custom-misp-forwarder</name>
-  <alert_format>json</alert_format>
-</integration>
+The [installation guide](INSTALL.md) covers certificates, a first test, updates and removal.
+
+## How it works
+
+```
+Wazuh 5 indexer (wazuh-events-v5-*)
+   │  every 10 s: the DISTINCT public IPs, domains, URLs and hashes of the new events
+   ▼
+wazuh-misp ── drops what MISP answered in the last hour
+   │  one request for up to 500 values
+   ▼
+MISP 3
+   │  matches only
+   ▼
+wazuh-events-v5-security ── Wazuh's own "wazuh-ioc" detector ──► finding
 ```
 
-Restart Wazuh manager:
-```bash
-sudo systemctl restart wazuh-manager
-```
+- **The cost follows the distinct values, not the events.** A million events from the same hundred
+  addresses are a hundred values, asked once an hour.
+- **Nothing is lost in an outage.** The events are already stored in the indexer. If MISP is down the
+  service waits, then catches up from where it was.
+- **Little to run.** One Python file and one systemd unit, with no packages to install.
+- **Least privilege.** A read-only MISP key, and an indexer account that reads events and three inventories,
+  and adds events.
 
-### 6) Start the worker (systemd)
-```bash
-sudo install -o root -g root -m 0644 \
-  systemd/wazuh-misp-worker.service \
-  /etc/systemd/system/wazuh-misp-worker.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now wazuh-misp-worker
-sudo systemctl status wazuh-misp-worker --no-pager
-```
+## Options
 
-## Configuration notes (important)
+All off at first. Add them when you need them.
 
-### MISP endpoint
-The worker uses **POST** on MISP:
-- `https://<misp>/attributes/restSearch`
+| | |
+|---|---|
+| [Levels by context](INSTALL.md#levels-by-context) | a login from a malicious address, or a connection to one, is high; a refused attempt is low |
+| [Alert when it stops](INSTALL.md#alert-when-it-stops) | a finding in Wazuh if events are not being checked |
+| [Sightings](INSTALL.md#sightings) | MISP shows when its IoCs were last seen on your network |
+| [Standby instance](INSTALL.md#standby-instance) | with the state on Redis, a second instance takes over by itself |
 
-Set in env:
-- `MISP_BASE_URL=https://misp.example.local`
-- `MISP_API_KEY=...`
+## What it matches
 
-`MISP_BASE_URL` is the instance base URL. The worker appends
-`/attributes/restSearch`; do not include that endpoint in the variable.
+| Seen in Wazuh | MISP attributes |
+|---|---|
+| Public IP, with or without a port | `ip-src`, `ip-dst`, their `\|port` forms, `domain\|ip`, CIDR blocks holding it |
+| Domain | `domain`, `hostname`, `domain\|ip`, `hostname\|port`; its parent domains against `domain` |
+| URL (`http`, `https`, `ftp`) | `url`, with or without the scheme and the last slash; case and `#fragment` ignored |
+| MD5, SHA-1, SHA-256 | the hash, `filename\|hash`, `malware-sample` |
+| Sender of an email * | `email-src`, `email-reply-to` |
+| TLS certificate * | `x509-fingerprint-sha256`, `-sha1`, `-md5` |
+| JA3, JA3S * | `ja3-fingerprint-md5` |
 
-Optional fallback for composite values (e.g., `filename|sha256`, `domain|ip`):
-- `MISP_FALLBACK_SEARCHALL=1`
-- `MISP_SEARCHALL_WRAP_PERCENT=1`
+\* Only with [our rules](INSTALL.md#rules) in place, as Wazuh has none for them.
 
-### Cache and dedupe
-Recommended starting values:
-- `DEDUP_TTL=2`
-- `CACHE_MISS_TTL=600`
-- `CACHE_HIT_TTL=3600`
+Only published attributes with `to_ids` count, unless they are on a warninglist or expired for a
+decaying model enabled in MISP.
 
-### Extractors (defaults + optional YAML)
-Out of the box, extraction covers:
-- generic IP fields (src/dst variants from many default decoders),
-- Sysmon (FQDN + hashes),
-- FIM/syscheck hashes.
+Once a day the last 30 days are checked again, so an IoC published today still finds last week's
+connection. To do it now: `sudo wazuh-misp --retro 7`.
 
-To extend without code changes, add paths in:
-- `/var/ossec/etc/misp_extractors.yml` (see `config/misp_extractors.yml.example`)
+Files are also looked up **where they are**: once a day the hashes in Wazuh's file inventory are checked too, so
+malware that was on a disk long before its IoC was published is found as well.
 
-The built-in defaults also cover Falco connection fields such as
-`data.output_fields.fd.sip`
+## What a finding tells you
 
-### Wazuh integration scope
-The integration block above forwards every eligible Wazuh alert. To restrict
-enrichment, add `<group>to_misp</group>` to the block and ensure the source rules
-belong to that group. Worker v1.5 does not impose a second hard-coded group gate.
+- **What MISP knows**: event, organisation, TLP, score, ATT&CK techniques, groups and software.
+- **Since when, and who else**: first and last time the value was seen in the last 30 days, how often, and on
+  which hosts.
+- **If [the host is exposed](INSTALL.md#is-this-host-exposed)**: whether it has a vulnerability that the campaign
+  exploits, and which failed SCA checks are about its techniques.
+- **If it is part of something bigger.** Different IoCs of the same MISP event in one day raise one more
+  finding, [critical](INSTALL.md#several-iocs-of-one-campaign).
 
-### Worker v1.5+ output
-Matched observables remain available through flat `misp_*` fields for Wazuh
-rules. Detailed source and match arrays are emitted under `misp_context` so they
-cannot collide with generic OpenSearch mappings such as `data.source`.
+To see [which feeds are worth it](INSTALL.md#which-feeds-are-worth-it): `sudo wazuh-misp --report 30`.
 
-### Observability
-- Heartbeat logs every `HEARTBEAT_SEC` seconds (stream_len/pending/last_delivered_id + counters)
-- Temporary deep debug:
-  - `TRACE=1`
-  - `HEARTBEAT_SEC=10`
+## Beside Wazuh's CTI, or instead of it
 
-### MISP outage recovery
+Wazuh 5 has its own IoC feed. It covers domains, URLs and hashes, but addresses only as `ip:port`.
 
-Circuit-denied messages remain pending instead of being acknowledged as unmatched.
-Keep `AUTOCLAIM_LOOP=1` so the worker reclaims them when MISP recovery can be probed.
-For production sizing, idle-time safety, duplicate-delivery expectations, and backlog
-monitoring, see `docs/ARCHITECTURE.md`.
+| `MODE` | Wazuh's own IoC lookups | Findings from |
+|---|---|---|
+| `enrich` (default) | on | Wazuh's CTI **and** MISP |
+| `replace` | off | MISP only |
 
-## Verify it works
-
-### Redis stream receives messages
-```bash
-redis-cli XLEN wazuh:misp:in
-redis-cli XREVRANGE wazuh:misp:in + - COUNT 1
-```
-
-### Worker consumes and acks
-```bash
-redis-cli XINFO GROUPS wazuh:misp:in
-redis-cli XPENDING wazuh:misp:in misp
-```
-
-### Worker logs
-```bash
-sudo tail -f /var/ossec/logs/misp_worker.log
-```
+After changing it run `sudo ./install.sh --apply-mode`. The engine follows within two minutes, and
+GeoIP is never touched.
 
 ## Documentation
 
-- `INSTALL.md`
-- `docs/ARCHITECTURE.md`
+| | |
+|---|---|
+| [Installation](INSTALL.md) | MISP key, installation, first test, options, update, removal |
+| [Configuration](docs/CONFIGURATION.md) | every setting, and which ones to change first |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | reading the log, missing findings, too many findings |
+| [Architecture](docs/ARCHITECTURE.md) | design, fields written, guarantees and limits |
+| [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) | |
 
 ## License
 
-This project is licensed under the **GNU AGPL v3**. See `LICENSE`.
-
-## Security
-
-Please do not file public issues for security reports.
-See `SECURITY.md` for reporting instructions.
-
-## Contributing
-
-See `CONTRIBUTING.md`.
+AGPLv3, see [LICENSE](LICENSE).

@@ -1,0 +1,41 @@
+[Unit]
+Description=Tell Wazuh if wazuh-misp is not checking events
+Documentation=https://github.com/bluenetita/wazuh-misp-scalable
+
+[Service]
+Type=oneshot
+User=wazuh-misp
+Group=wazuh-misp
+EnvironmentFile=/etc/wazuh-misp/wazuh-misp.env
+Environment=CREDENTIALS_DIRECTORY=/etc/wazuh-misp/credentials
+ExecStart=/usr/bin/python3 -I /opt/wazuh-misp/wazuh_misp.py --health
+StateDirectory=wazuh-misp
+StateDirectoryMode=0750
+TimeoutStartSec=5min
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+ProtectProc=invisible
+ProcSubset=pid
+PrivateUsers=yes
+RemoveIPC=yes
