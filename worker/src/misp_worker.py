@@ -144,6 +144,8 @@ MISP_TIMEOUT_READ    = float(os.getenv("MISP_TIMEOUT_READ", "2.5"))
 
 MISP_MAX_ATTRS   = int(os.getenv("MISP_MAX_ATTRS", "5"))
 MISP_FAST_LIMIT  = int(os.getenv("MISP_FAST_LIMIT", "1"))
+# Alert only on to_ids attributes and drop values listed in MISP warninglists
+MISP_DETECTION_FILTERS = os.getenv("MISP_DETECTION_FILTERS", "1") == "1"
 MISP_FAST_PAGE   = int(os.getenv("MISP_FAST_PAGE", "1"))
 
 WAZUH_QUEUE      = os.getenv("WAZUH_QUEUE", "/var/ossec/queue/sockets/queue")
@@ -441,7 +443,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                     "data.source_ip", "data.destination_ip",
                     "data.client.ip", "data.server.ip",
                     "data.output_fields.fd.sip", "data.output_fields.fd.cip",
-                    "data.win.eventdata.SourceIp", "data.win.eventdata.DestinationIp",
+                    "data.win.eventdata.sourceIp", "data.win.eventdata.destinationIp",
                 ],
             }],
         },
@@ -460,9 +462,9 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "event_id": "3",
             },
             "extract": [
-                {"type": "ip",   "path": "data.win.eventdata.SourceIp"},
-                {"type": "ip",   "path": "data.win.eventdata.DestinationIp"},
-                {"type": "fqdn", "path": "data.win.eventdata.DestinationHostname"},
+                {"type": "ip",   "path": "data.win.eventdata.sourceIp"},
+                {"type": "ip",   "path": "data.win.eventdata.destinationIp"},
+                {"type": "fqdn", "path": "data.win.eventdata.destinationHostname"},
             ],
         },
         {
@@ -473,7 +475,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "event_id": "22",
             },
             "extract": [
-                {"type": "fqdn", "path": "data.win.eventdata.QueryName"},
+                {"type": "fqdn", "path": "data.win.eventdata.queryName"},
             ],
         },
         {
@@ -483,7 +485,7 @@ DEFAULT_EXTRACTORS: Dict[str, Any] = {
                 "provider": "Microsoft-Windows-Sysmon",
             },
             "extract": [
-                {"type": "hash", "path": "data.win.eventdata.Hashes", "mode": "sysmon_kv"},
+                {"type": "hash", "path": "data.win.eventdata.hashes", "mode": "sysmon_kv"},
             ],
         },
         {
@@ -625,6 +627,9 @@ def misp_restsearch(
     page: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     payload: Dict[str, Any] = {"returnFormat": "json", "value": value}
+    if MISP_DETECTION_FILTERS:
+        payload["to_ids"] = 1
+        payload["enforceWarninglist"] = True
     if limit is not None and limit > 0:
         payload["limit"] = int(limit)
         payload["page"]  = int(page or 1)

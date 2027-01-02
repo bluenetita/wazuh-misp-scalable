@@ -79,6 +79,57 @@ class FakeRedis:
         return self.claim_responses.pop(0)
 
 
+class ExtractorTests(unittest.TestCase):
+    def test_sysmon_fields_use_wazuh_casing(self):
+        # Wazuh lowercases the first letter of Windows event field names
+        alert = {
+            "decoder": {"name": "windows_eventchannel"},
+            "data": {"win": {
+                "system": {"providerName": "Microsoft-Windows-Sysmon", "eventID": "3"},
+                "eventdata": {
+                    "sourceIp": "8.8.8.8",
+                    "destinationIp": "1.1.1.1",
+                    "destinationHostname": "example.com",
+                    "hashes": "SHA256=" + "A" * 64,
+                },
+            }},
+        }
+        dns = {
+            "decoder": {"name": "windows_eventchannel"},
+            "data": {"win": {
+                "system": {"providerName": "Microsoft-Windows-Sysmon", "eventID": "22"},
+                "eventdata": {"queryName": "example.org"},
+            }},
+        }
+        found = {
+            o["value"]
+            for a in (alert, dns)
+            for o in worker.extract_observables(a, worker.DEFAULT_EXTRACTORS)
+        }
+        self.assertEqual(
+            found, {"8.8.8.8", "1.1.1.1", "example.com", "example.org", "a" * 64}
+        )
+
+
+class SearchPayloadTests(unittest.TestCase):
+    def payload(self, enabled):
+        session = mock.Mock()
+        session.post.return_value.json.return_value = {"response": {"Attribute": []}}
+        with mock.patch.object(worker, "MISP_DETECTION_FILTERS", enabled):
+            worker.misp_restsearch(session, value="a" * 64)
+        return session.post.call_args.kwargs["json"]
+
+    def test_detection_filters_are_sent(self):
+        sent = self.payload(True)
+        self.assertEqual(sent["to_ids"], 1)
+        self.assertIs(sent["enforceWarninglist"], True)
+
+    def test_detection_filters_can_be_disabled(self):
+        sent = self.payload(False)
+        self.assertNotIn("to_ids", sent)
+        self.assertNotIn("enforceWarninglist", sent)
+
+
 class WorkerDeliveryTests(unittest.TestCase):
     def setUp(self):
         worker.stop_evt.clear()
