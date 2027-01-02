@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8 - 2027-01-02
 
 - Match only `to_ids` attributes and apply MISP warninglists. Context-only
   attributes no longer raise alerts; set `MISP_DETECTION_FILTERS=0` to restore.

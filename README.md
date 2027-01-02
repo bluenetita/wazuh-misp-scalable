@@ -2,6 +2,8 @@
 
 A fast, scalable enrichment pipeline for Wazuh alerts using MISP.
 
+> This is the 1.x line, for **Wazuh 4**. Wazuh 5 needs version 2, on the `main` branch.
+
 Instead of running a one-shot script per alert (slow startup + HTTP per event), this project uses:
 - a **tiny C forwarder** (runs per alert, does *only* enqueue),
 - **Redis Streams** (buffer + consumer groups),
